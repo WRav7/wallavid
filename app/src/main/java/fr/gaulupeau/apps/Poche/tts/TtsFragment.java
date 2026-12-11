@@ -88,8 +88,10 @@ public class TtsFragment extends Fragment {
     private TextView textViewTtsPitch;
     private TextView textViewTtsVolume;
     private TextView textViewTtsSleep;
+    private Spinner spinnerEngine;
     private Spinner spinnerLanguage;
     private Spinner spinnerVoice;
+    private ArrayAdapter<String> spinnerEngineAdapter;
     private ArrayAdapter<String> spinnerLanguageAdapter;
     private ArrayAdapter<String> spinnerVoiceAdapter;
     private AudioManager audioManager;
@@ -325,6 +327,12 @@ public class TtsFragment extends Fragment {
             public void onStopTrackingTouch(SeekBar seekBar) {}
         });
 
+        spinnerEngine = view.findViewById(R.id.spinnerEngine);
+        spinnerEngineAdapter = new ArrayAdapter<>(activity,
+                android.R.layout.simple_spinner_item, new ArrayList<>());
+        spinnerEngineAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinnerEngine.setAdapter(spinnerEngineAdapter);
+
         spinnerLanguage = view.findViewById(R.id.spinnerLanguage);
         spinnerLanguageAdapter = new ArrayAdapter<>(activity,
                 android.R.layout.simple_spinner_item, new ArrayList<>());
@@ -337,7 +345,18 @@ public class TtsFragment extends Fragment {
         spinnerVoiceAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         spinnerVoice.setAdapter(spinnerVoiceAdapter);
 
-        updateLanguageSpinnerData();
+        updateEngineSpinnerData();
+
+        spinnerEngine.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parentView, View selectedItemView,
+                                       int position, long id) {
+                updateLanguageSpinnerData();
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parentView) {}
+        });
 
         spinnerLanguage.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
@@ -672,7 +691,7 @@ public class TtsFragment extends Fragment {
     private void onTtsDataInitialized() {
         if (!isAdded()) return;
 
-        updateLanguageSpinnerData();
+        updateEngineSpinnerData();
 
         setLanguageIfNeeded();
 
@@ -694,7 +713,7 @@ public class TtsFragment extends Fragment {
     private void selectLanguage(String language) {
         Log.d(TAG, "selectLanguage() " + language);
 
-        if (TextUtils.isEmpty(settings.getTtsVoice())) {
+        if (TextUtils.isEmpty(settings.getTtsEngine()) && TextUtils.isEmpty(settings.getTtsVoice())) {
             Log.d(TAG, "selectLanguage() keeping system default voice");
             return;
         }
@@ -714,8 +733,9 @@ public class TtsFragment extends Fragment {
             return;
         }
 
-        List<TtsData.VoiceInfo> voiceInfos = TTS_DATA.getVoicesByLanguage(language);
-        if (voiceInfos != null) {
+        String currentEngine = settings.getTtsEngine();
+        List<TtsData.VoiceInfo> voiceInfos = TTS_DATA.getVoices(currentEngine, language);
+        if (voiceInfos != null && !voiceInfos.isEmpty()) {
             String languageVoicePreference = settings.getTtsLanguageVoice(language);
             if (TextUtils.isEmpty(languageVoicePreference)) {
                 languageVoicePreference = voiceInfos.get(0).name;
@@ -729,13 +749,10 @@ public class TtsFragment extends Fragment {
                     break;
                 }
             }
-            if (voiceInfo == null && !voiceInfos.isEmpty()) voiceInfo = voiceInfos.get(0);
+            if (voiceInfo == null) voiceInfo = voiceInfos.get(0);
 
-            if (voiceInfo != null) {
-                setVoiceInfo(voiceInfo);
-            }
-
-            updateLanguageSpinnerData();
+            setVoiceInfo(voiceInfo);
+            updateEngineSpinnerData();
         }
     }
 
@@ -769,6 +786,42 @@ public class TtsFragment extends Fragment {
         }
     }
 
+    private void updateEngineSpinnerData() {
+        Log.v(TAG, "updateEngineSpinnerData()");
+
+        if (spinnerEngineAdapter == null || !TTS_DATA.isInitialized()) {
+            Log.v(TAG, "updateEngineSpinnerData() adapter or tts data is not initialized yet");
+            return;
+        }
+
+        String savedEngine = settings.getTtsEngine();
+        String savedVoice = settings.getTtsVoice();
+        if (TextUtils.isEmpty(savedEngine) && !TextUtils.isEmpty(savedVoice)) {
+            TtsData.VoiceInfo savedVoiceInfo = TTS_DATA.findVoice("", savedVoice);
+            if (savedVoiceInfo != null) {
+                savedEngine = savedVoiceInfo.engineInfo.name;
+            }
+        }
+
+        spinnerEngineAdapter.setNotifyOnChange(false);
+        spinnerEngineAdapter.clear();
+        spinnerEngineAdapter.add(getString(R.string.ttsSystemDefaultVoice));
+
+        int enginePositionToSelect = 0;
+        for (TtsData.DisplayName engine : TTS_DATA.getEngines()) {
+            spinnerEngineAdapter.add(engine.displayName);
+            if (!TextUtils.isEmpty(savedEngine) && engine.name.equals(savedEngine)) {
+                enginePositionToSelect = spinnerEngineAdapter.getCount() - 1;
+            }
+        }
+        spinnerEngine.setSelection(enginePositionToSelect);
+
+        spinnerEngineAdapter.setNotifyOnChange(true);
+        spinnerEngineAdapter.notifyDataSetChanged();
+
+        updateLanguageSpinnerData();
+    }
+
     private void updateLanguageSpinnerData() {
         Log.v(TAG, "updateLanguageSpinnerData()");
 
@@ -777,24 +830,34 @@ public class TtsFragment extends Fragment {
             return;
         }
 
-        String savedEngine = settings.getTtsEngine();
-        String savedVoice = settings.getTtsVoice();
-        TtsData.VoiceInfo savedVoiceInfo = TTS_DATA.findVoice(savedEngine, savedVoice);
-        String savedLanguage = savedVoiceInfo != null ? savedVoiceInfo.language : null;
+        int enginePosition = spinnerEngine.getSelectedItemPosition();
 
         spinnerLanguageAdapter.setNotifyOnChange(false);
-
         spinnerLanguageAdapter.clear();
-        spinnerLanguageAdapter.add(getString(R.string.ttsSystemDefaultVoice));
 
-        int languagePositionToSelect = 0;
-        for (TtsData.DisplayName lang : TTS_DATA.getLanguages()) {
-            spinnerLanguageAdapter.add(lang.displayName);
-            if (savedLanguage != null && lang.name.equals(savedLanguage)) {
-                languagePositionToSelect = spinnerLanguageAdapter.getCount() - 1;
+        if (enginePosition <= 0) {
+            spinnerLanguageAdapter.add(getString(R.string.ttsSystemDefaultVoice));
+            spinnerLanguage.setSelection(0);
+            spinnerLanguage.setEnabled(false);
+            spinnerVoice.setEnabled(false);
+        } else {
+            spinnerLanguage.setEnabled(true);
+            spinnerVoice.setEnabled(true);
+
+            String engineName = TTS_DATA.getEngines().get(enginePosition - 1).name;
+            String savedVoice = settings.getTtsVoice();
+            TtsData.VoiceInfo savedVoiceInfo = TTS_DATA.findVoice(engineName, savedVoice);
+            String savedLanguage = savedVoiceInfo != null ? savedVoiceInfo.language : null;
+
+            int languagePositionToSelect = 0;
+            for (TtsData.DisplayName lang : TTS_DATA.getLanguagesForEngine(engineName)) {
+                spinnerLanguageAdapter.add(lang.displayName);
+                if (savedLanguage != null && lang.name.equals(savedLanguage)) {
+                    languagePositionToSelect = spinnerLanguageAdapter.getCount() - 1;
+                }
             }
+            spinnerLanguage.setSelection(languagePositionToSelect);
         }
-        spinnerLanguage.setSelection(languagePositionToSelect);
 
         spinnerLanguageAdapter.setNotifyOnChange(true);
         spinnerLanguageAdapter.notifyDataSetChanged();
@@ -811,27 +874,27 @@ public class TtsFragment extends Fragment {
         }
 
         spinnerVoiceAdapter.setNotifyOnChange(false);
-
         spinnerVoiceAdapter.clear();
 
+        int enginePosition = spinnerEngine.getSelectedItemPosition();
         int languagePosition = spinnerLanguage.getSelectedItemPosition();
-        if (languagePosition <= 0) {
+
+        if (enginePosition <= 0 || languagePosition < 0) {
             spinnerVoiceAdapter.add(getString(R.string.ttsSystemDefaultVoice));
             spinnerVoice.setSelection(0);
         } else {
-            String language = TTS_DATA.getLanguages().get(languagePosition - 1).name;
-            String savedEngine = settings.getTtsEngine();
-            String savedVoice = settings.getTtsVoice();
-            String languageVoicePreference = settings.getTtsLanguageVoice(language);
+            String engineName = TTS_DATA.getEngines().get(enginePosition - 1).name;
+            List<TtsData.DisplayName> engineLangs = TTS_DATA.getLanguagesForEngine(engineName);
+            if (languagePosition < engineLangs.size()) {
+                String language = engineLangs.get(languagePosition).name;
+                String savedVoice = settings.getTtsVoice();
+                String languageVoicePreference = settings.getTtsLanguageVoice(language);
 
-            int voicePositionToSelect = 0;
-            List<TtsData.VoiceInfo> voices = TTS_DATA.getVoicesByLanguage(language);
-            if (voices != null) {
+                int voicePositionToSelect = 0;
+                List<TtsData.VoiceInfo> voices = TTS_DATA.getVoices(engineName, language);
                 for (TtsData.VoiceInfo voiceInfo : voices) {
                     spinnerVoiceAdapter.add(voiceInfo.displayName);
-                    if (!TextUtils.isEmpty(savedVoice)
-                            && voiceInfo.name.equals(savedVoice)
-                            && (TextUtils.isEmpty(savedEngine) || savedEngine.equals(voiceInfo.engineInfo.name))) {
+                    if (!TextUtils.isEmpty(savedVoice) && voiceInfo.name.equals(savedVoice)) {
                         voicePositionToSelect = spinnerVoiceAdapter.getCount() - 1;
                     } else if (TextUtils.isEmpty(savedVoice)
                             && (voiceInfo.name.equals(languageVoicePreference)
@@ -839,8 +902,8 @@ public class TtsFragment extends Fragment {
                         voicePositionToSelect = spinnerVoiceAdapter.getCount() - 1;
                     }
                 }
+                spinnerVoice.setSelection(voicePositionToSelect);
             }
-            spinnerVoice.setSelection(voicePositionToSelect);
         }
 
         spinnerVoiceAdapter.setNotifyOnChange(true);
@@ -857,21 +920,26 @@ public class TtsFragment extends Fragment {
             return;
         }
 
-        int languagePosition = spinnerLanguage.getSelectedItemPosition();
-        if (languagePosition == 0) {
+        int enginePosition = spinnerEngine.getSelectedItemPosition();
+        if (enginePosition <= 0) {
             setSystemDefaultVoice();
             return;
         }
 
+        int languagePosition = spinnerLanguage.getSelectedItemPosition();
         int voicePosition = spinnerVoice.getSelectedItemPosition();
-        if (voicePosition >= 0 && languagePosition > 0) {
-            String language = TTS_DATA.getLanguages().get(languagePosition - 1).name;
-            List<TtsData.VoiceInfo> voices = TTS_DATA.getVoicesByLanguage(language);
-            if (voices != null && voicePosition < voices.size()) {
-                TtsData.VoiceInfo voiceInfo = voices.get(voicePosition);
-                if (voiceInfo != null) {
-                    setVoiceInfo(voiceInfo);
-                    settings.setTtsLanguageVoice(voiceInfo.language, voiceInfo.name);
+        if (languagePosition >= 0 && voicePosition >= 0) {
+            String engineName = TTS_DATA.getEngines().get(enginePosition - 1).name;
+            List<TtsData.DisplayName> engineLangs = TTS_DATA.getLanguagesForEngine(engineName);
+            if (languagePosition < engineLangs.size()) {
+                String language = engineLangs.get(languagePosition).name;
+                List<TtsData.VoiceInfo> voices = TTS_DATA.getVoices(engineName, language);
+                if (voicePosition < voices.size()) {
+                    TtsData.VoiceInfo voiceInfo = voices.get(voicePosition);
+                    if (voiceInfo != null) {
+                        setVoiceInfo(voiceInfo);
+                        settings.setTtsLanguageVoice(voiceInfo.language, voiceInfo.name);
+                    }
                 }
             }
         }

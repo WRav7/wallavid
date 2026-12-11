@@ -866,6 +866,10 @@ public class TtsService extends Service {
                 }
             });
 
+            Log.d(TAG, "onTtsInit() configuredEngine=" + ttsEngine
+                    + ", systemDefaultEngine=" + tts.getDefaultEngine()
+                    + ", configuredVoice=" + ttsVoice);
+
             applySelectedVoice();
 
             isTtsInitialized = true;

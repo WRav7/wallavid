@@ -15,6 +15,7 @@
     <string name="ttsSpeed">Rate</string>
     <string name="ttsPitch">Pitch</string>
     <string name="ttsVolume">Volume</string>
+    <string name="ttsEngine">Choose TTS Engine</string>
     <string name="ttsLanguage">Choose Language</string>
     <string name="ttsVoice">Choose Voice</string>
     <string name="ttsSystemDefaultVoice">System default</string>
