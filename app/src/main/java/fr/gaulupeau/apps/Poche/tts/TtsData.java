@@ -1,10 +1,11 @@
 package fr.gaulupeau.apps.Poche.tts;
 
 import android.content.Context;
-import android.content.Intent;
-import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
+import android.os.Handler;
+import android.os.Looper;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.Voice;
+import android.text.TextUtils;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -15,17 +16,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.MissingResourceException;
+import java.util.Set;
 
 public class TtsData {
-
-    // some arbitrary number (not more than 16 bits for
-    // {@link androidx.fragment.app.Fragment#startActivityForResult(Intent, int)} compatibility)
-    private static final int REQUEST_CODE_MARKER = 0xff00;
-    private static final int REQUEST_CODE_MARKER_MASK = 0xff00;
-
-    public interface ActivityForResultStarter {
-        void startActivityForResult(Intent intent, int requestCode);
-    }
 
     public static class DisplayName implements Comparable<DisplayName> {
         String name;
@@ -40,7 +34,7 @@ public class TtsData {
 
         @Override
         public int compareTo(@NonNull DisplayName another) {
-            return this.displayName.compareTo(another.displayName);
+            return this.displayName.compareToIgnoreCase(another.displayName);
         }
     }
 
@@ -52,14 +46,16 @@ public class TtsData {
 
     private static final String TAG = TtsData.class.getSimpleName();
 
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final List<Runnable> pendingCallbacks = new ArrayList<>();
+
     private int numberOfEngines;
-    private List<DisplayName> engines;
+    private int numberOfInitializedEngines;
 
     private final Map<String, List<VoiceInfo>> voicesByLanguage = new HashMap<>();
     private List<DisplayName> languages = new ArrayList<>();
 
-    private int numberOfInitializedEngines;
-
+    private boolean initializing;
     private boolean initialized;
 
     public boolean isInitialized() {
@@ -74,119 +70,198 @@ public class TtsData {
         return voicesByLanguage.get(language);
     }
 
-    public void init(Context context, ActivityForResultStarter activityForResultStarter) {
-        if (engines != null) return;
-        Log.d(TAG, "init()");
+    public VoiceInfo findVoice(String engineName, String voiceName) {
+        if (TextUtils.isEmpty(voiceName)) return null;
 
-        PackageManager pm = context.getPackageManager();
-
-        Intent ttsIntent = new Intent();
-        ttsIntent.setAction(TextToSpeech.Engine.ACTION_CHECK_TTS_DATA);
-
-        List<ResolveInfo> resolveInfoList = pm
-                .queryIntentActivities(ttsIntent, PackageManager.GET_META_DATA);
-
-        numberOfEngines = resolveInfoList.size();
-
-        engines = new ArrayList<>(numberOfEngines);
-
-        for (ResolveInfo resolveInfo : resolveInfoList) {
-            DisplayName engineInfo = new DisplayName(
-                    resolveInfo.activityInfo.applicationInfo.packageName,
-                    resolveInfo.loadLabel(pm).toString());
-
-            Log.d(TAG, "init() " + engineInfo.name + ": " + engineInfo.displayName);
-
-            engines.add(engineInfo);
-
-            Intent getVoicesIntent = new Intent();
-            getVoicesIntent.setAction(TextToSpeech.Engine.ACTION_CHECK_TTS_DATA);
-            getVoicesIntent.setPackage(engineInfo.name);
-            getVoicesIntent.getStringArrayListExtra(TextToSpeech.Engine.EXTRA_AVAILABLE_VOICES);
-
-            activityForResultStarter.startActivityForResult(
-                    getVoicesIntent, maskRequestCode(engines.size() - 1));
+        for (List<VoiceInfo> voiceList : voicesByLanguage.values()) {
+            for (VoiceInfo info : voiceList) {
+                if (voiceName.equals(info.name)
+                        && (TextUtils.isEmpty(engineName) || engineName.equals(info.engineInfo.name))) {
+                    return info;
+                }
+            }
         }
+        return null;
     }
 
-    public boolean onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (engines == null) return false;
-        requestCode = unmaskRequestCode(requestCode);
-        Log.d(TAG, "onActivityResult() requestCode: "
-                + requestCode + ", resultCode: " + resultCode);
+    public void init(Context context, Runnable onInitializedCallback) {
+        if (initialized) {
+            if (onInitializedCallback != null) {
+                mainHandler.post(onInitializedCallback);
+            }
+            return;
+        }
 
-        if (requestCode >= 0 && requestCode < engines.size()) {
-            if (resultCode == TextToSpeech.Engine.CHECK_VOICE_DATA_PASS
-                    && data != null && data.hasExtra(TextToSpeech.Engine.EXTRA_AVAILABLE_VOICES)) {
-                List<String> availableVoices = data.getStringArrayListExtra(
-                        TextToSpeech.Engine.EXTRA_AVAILABLE_VOICES);
+        if (onInitializedCallback != null) {
+            pendingCallbacks.add(onInitializedCallback);
+        }
 
-                DisplayName engineInfo = engines.get(requestCode);
+        if (initializing) return;
+        initializing = true;
 
-                Log.d(TAG, "onActivityResult() " + engineInfo.displayName
-                        + " voices = " + availableVoices.toString());
+        Log.d(TAG, "init()");
 
-                for (String voiceName : availableVoices) {
-                    VoiceInfo voiceInfo = new VoiceInfo();
-                    voiceInfo.name = voiceName;
-                    voiceInfo.engineInfo = engineInfo;
-                    int separatorIndex = voiceName.indexOf("-");
-                    if (separatorIndex >= 0) {
-                        voiceInfo.language = voiceName.substring(0, separatorIndex);
-                        voiceInfo.countryDetails = voiceName.substring(separatorIndex + 1);
-                        voiceInfo.displayName = engineInfo.displayName
-                                + ":" + voiceInfo.countryDetails;
-                    } else {
-                        voiceInfo.language = voiceName;
-                        voiceInfo.countryDetails = "";
-                        voiceInfo.displayName = engineInfo.displayName;
+        final Context appContext = context.getApplicationContext();
+        final TextToSpeech[] probeRef = new TextToSpeech[1];
+        probeRef[0] = new TextToSpeech(appContext, status -> mainHandler.post(() -> {
+            List<TextToSpeech.EngineInfo> engineInfos = null;
+            TextToSpeech probeTts = probeRef[0];
+            if (probeTts != null) {
+                try {
+                    engineInfos = probeTts.getEngines();
+                } finally {
+                    probeTts.shutdown();
+                }
+            }
+
+            if (engineInfos == null || engineInfos.isEmpty()) {
+                Log.w(TAG, "init() no TTS engines found");
+                finishInitialization();
+                return;
+            }
+
+            numberOfEngines = engineInfos.size();
+            numberOfInitializedEngines = 0;
+
+            for (TextToSpeech.EngineInfo engine : engineInfos) {
+                DisplayName engineInfo = new DisplayName(
+                        engine.name,
+                        TextUtils.isEmpty(engine.label) ? engine.name : engine.label);
+
+                Log.d(TAG, "init() querying engine: " + engineInfo.name + " (" + engineInfo.displayName + ")");
+                queryEngineVoices(appContext, engineInfo);
+            }
+        }));
+    }
+
+    private void queryEngineVoices(Context appContext, DisplayName engineInfo) {
+        final TextToSpeech[] ttsRef = new TextToSpeech[1];
+        ttsRef[0] = new TextToSpeech(appContext, status -> mainHandler.post(() -> {
+            TextToSpeech engineTts = ttsRef[0];
+            try {
+                if (status == TextToSpeech.SUCCESS && engineTts != null) {
+                    Set<Voice> voices = engineTts.getVoices();
+                    if (voices != null) {
+                        for (Voice voice : voices) {
+                            if (voice.isNetworkConnectionRequired()) continue;
+
+                            Set<String> features = voice.getFeatures();
+                            if (features != null
+                                    && features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) {
+                                continue;
+                            }
+
+                            Locale locale = voice.getLocale();
+                            if (locale == null) continue;
+
+                            String iso3Lang = getIso3LanguageSafe(locale);
+                            if (TextUtils.isEmpty(iso3Lang)) continue;
+
+                            VoiceInfo voiceInfo = new VoiceInfo();
+                            voiceInfo.name = voice.getName();
+                            voiceInfo.engineInfo = engineInfo;
+                            voiceInfo.language = iso3Lang;
+                            voiceInfo.countryDetails = locale.getDisplayCountry();
+                            voiceInfo.displayName = buildVoiceDisplayName(engineInfo, locale, voice);
+
+                            List<VoiceInfo> langVoices = voicesByLanguage.get(iso3Lang);
+                            if (langVoices == null) {
+                                langVoices = new ArrayList<>();
+                                voicesByLanguage.put(iso3Lang, langVoices);
+                            }
+                            langVoices.add(voiceInfo);
+                        }
                     }
-
-                    List<VoiceInfo> voices = voicesByLanguage.get(voiceInfo.language);
-                    if (voices == null) {
-                        voicesByLanguage.put(voiceInfo.language, voices = new ArrayList<>());
-                    }
-                    voices.add(voiceInfo);
+                } else {
+                    Log.w(TAG, "queryEngineVoices() failed for " + engineInfo.name + ", status=" + status);
+                }
+            } finally {
+                if (engineTts != null) {
+                    engineTts.shutdown();
                 }
             }
 
             numberOfInitializedEngines++;
-            if (numberOfInitializedEngines == numberOfEngines) {
-                // Sort languages by displayName:
-                languages = new ArrayList<>(voicesByLanguage.size());
-                for (String language : voicesByLanguage.keySet()) {
-                    languages.add(new DisplayName(language,
-                            new Locale(language).getDisplayLanguage()));
-                }
-                Collections.sort(languages);
+            if (numberOfInitializedEngines >= numberOfEngines) {
+                finishInitialization();
+            }
+        }), engineInfo.name);
+    }
 
-                // sort voice lists by displayName:
-                for (List<VoiceInfo> voices : voicesByLanguage.values()) {
-                    Collections.sort(voices);
-                }
+    private void finishInitialization() {
+        languages = new ArrayList<>(voicesByLanguage.size());
+        for (String language : voicesByLanguage.keySet()) {
+            String displayLanguage = new Locale(language).getDisplayLanguage();
+            if (TextUtils.isEmpty(displayLanguage)) {
+                displayLanguage = language;
+            }
+            languages.add(new DisplayName(language, displayLanguage));
+        }
+        Collections.sort(languages);
 
-                initialized = true;
-                Log.d(TAG, "onActivityResult() initialization finished");
+        for (List<VoiceInfo> voices : voicesByLanguage.values()) {
+            Collections.sort(voices);
+        }
+
+        initialized = true;
+        initializing = false;
+        Log.d(TAG, "finishInitialization() languages=" + languages.size());
+
+        List<Runnable> callbacks = new ArrayList<>(pendingCallbacks);
+        pendingCallbacks.clear();
+        for (Runnable callback : callbacks) {
+            callback.run();
+        }
+    }
+
+    private static String getIso3LanguageSafe(Locale locale) {
+        try {
+            String iso3 = locale.getISO3Language();
+            if (!TextUtils.isEmpty(iso3)) {
+                return iso3;
+            }
+        } catch (MissingResourceException ignored) {
+        }
+        return locale.getLanguage();
+    }
+
+    private static String buildVoiceDisplayName(DisplayName engineInfo, Locale locale, Voice voice) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(engineInfo.displayName);
+
+        String country = locale.getDisplayCountry();
+        if (!TextUtils.isEmpty(country)) {
+            sb.append(" (").append(country).append(")");
+        } else {
+            String langTag = locale.toLanguageTag();
+            if (!TextUtils.isEmpty(langTag)) {
+                sb.append(" (").append(langTag).append(")");
             }
         }
 
-        return initialized;
-    }
+        sb.append(": ").append(voice.getName());
 
-    private int maskRequestCode(int code) {
-        if (code < 0 || (code & REQUEST_CODE_MARKER_MASK) != 0) {
-            throw new IllegalArgumentException("code is out of range");
+        String qualityLabel = getQualityLabel(voice.getQuality());
+        if (qualityLabel != null) {
+            sb.append(" [").append(qualityLabel).append("]");
         }
 
-        return code | REQUEST_CODE_MARKER;
+        return sb.toString();
     }
 
-    private int unmaskRequestCode(int code) {
-        if ((code & REQUEST_CODE_MARKER_MASK) != REQUEST_CODE_MARKER) {
-            return -1;
+    private static String getQualityLabel(int quality) {
+        if (quality >= Voice.QUALITY_VERY_HIGH) {
+            return "Very High";
+        } else if (quality >= Voice.QUALITY_HIGH) {
+            return "High";
+        } else if (quality >= Voice.QUALITY_NORMAL) {
+            return "Normal";
+        } else if (quality >= Voice.QUALITY_LOW) {
+            return "Low";
+        } else if (quality >= Voice.QUALITY_VERY_LOW) {
+            return "Very Low";
         }
-
-        return code ^ REQUEST_CODE_MARKER;
+        return null;
     }
 
 }

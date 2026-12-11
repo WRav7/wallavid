@@ -1,0 +1,27 @@
+name: Build Debug APK
+on:
+  push:
+    branches: [ "*" ]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar código del repositorio
+        uses: actions/checkout@v4
+      - name: Configurar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - name: Configurar caché de Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Dar permisos de ejecución a Gradle
+        run: chmod +x gradlew
+      - name: Compilar APK de prueba (Debug)
+        run: ./gradlew assembleDebug
+      - name: Subir APK como artefacto descargable
+        uses: actions/upload-artifact@v4
+        with:
+          name: wallabag-samsung-tts-apk
+          path: app/build/outputs/apk/debug/*.apk

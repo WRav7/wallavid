@@ -21,6 +21,7 @@ import android.os.IBinder;
 import android.os.SystemClock;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
 import android.support.v4.media.MediaDescriptionCompat;
 import android.support.v4.media.MediaMetadataCompat;
 import android.support.v4.media.session.MediaControllerCompat;
@@ -39,7 +40,7 @@ import androidx.media.AudioFocusRequestCompat;
 import androidx.media.AudioManagerCompat;
 import androidx.media.session.MediaButtonReceiver;
 
-import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -321,9 +322,9 @@ public class TtsService extends Service {
         ttsEngine = settings.getTtsEngine();
         ttsVoice = settings.getTtsVoice();
 
-        if (ttsEngine.equals("")) {
+        if (TextUtils.isEmpty(ttsEngine)) {
+            ttsEngine = "";
             tts = new TextToSpeech(getApplicationContext(), this::onTtsInitListener);
-            ttsEngine = tts.getDefaultEngine();
         } else {
             tts = new TextToSpeech(getApplicationContext(), this::onTtsInitListener, ttsEngine);
         }
@@ -865,7 +866,7 @@ public class TtsService extends Service {
                 }
             });
 
-            tts.setLanguage(convertVoiceNameToLocale(ttsVoice));
+            applySelectedVoice();
 
             isTtsInitialized = true;
 
@@ -908,13 +909,15 @@ public class TtsService extends Service {
     }
 
     public void setEngineAndVoice(String engine, String voice) {
+        if (engine == null) engine = "";
+        if (voice == null) voice = "";
         Log.d(TAG, "setEngineAndVoice() " + engine + " " + voice);
 
-        boolean resetEngine = false;
-        if (!engine.equals(ttsEngine)) {
-            ttsEngine = engine;
-            resetEngine = true;
-        }
+        boolean resetEngine = !engine.equals(ttsEngine);
+        boolean voiceChanged = !voice.equals(ttsVoice);
+        ttsEngine = engine;
+        ttsVoice = voice;
+
         if (resetEngine) {
             if (tts != null) {
                 if (state == State.PLAYING) {
@@ -929,37 +932,50 @@ public class TtsService extends Service {
                     ttsToShutdown.shutdown();
                 }).start();
 
-                tts = new TextToSpeech(getApplicationContext(), this::onTtsInitListener, engine);
-            }
-        }
-        if (!voice.equals(ttsVoice)) {
-            ttsVoice = voice;
-            if (isTtsInitialized) {
-                tts.setLanguage(convertVoiceNameToLocale(voice));
-                if (state == State.PLAYING) {
-                    executeSpeak();
+                if (TextUtils.isEmpty(engine)) {
+                    tts = new TextToSpeech(getApplicationContext(), this::onTtsInitListener);
+                } else {
+                    tts = new TextToSpeech(getApplicationContext(), this::onTtsInitListener, engine);
                 }
+            }
+        } else if (voiceChanged && isTtsInitialized) {
+            applySelectedVoice();
+            if (state == State.PLAYING) {
+                executeSpeak();
             }
         }
     }
 
-    private Locale convertVoiceNameToLocale(String voiceName) {
-        String language;
-        String country = "";
-        String variant = "";
-        int separatorIndex = voiceName.indexOf("-");
-        if (separatorIndex >= 0) {
-            language = voiceName.substring(0, separatorIndex);
-            country = voiceName.substring(separatorIndex + 1);
-            separatorIndex = country.indexOf("-");
-            if (separatorIndex >= 0) {
-                variant = country.substring(separatorIndex + 1);
-                country = country.substring(0, separatorIndex);
+    private void applySelectedVoice() {
+        if (tts == null) return;
+
+        if (TextUtils.isEmpty(ttsVoice)) {
+            Voice defaultVoice = tts.getDefaultVoice();
+            if (defaultVoice != null) {
+                Log.d(TAG, "applySelectedVoice() using system default voice: " + defaultVoice.getName());
+                tts.setVoice(defaultVoice);
+            } else {
+                Log.w(TAG, "applySelectedVoice() getDefaultVoice() returned null");
             }
-        } else {
-            language = voiceName;
+            return;
         }
-        return new Locale(language, country, variant);
+
+        Set<Voice> voices = tts.getVoices();
+        if (voices != null) {
+            for (Voice voice : voices) {
+                if (ttsVoice.equals(voice.getName())) {
+                    Log.d(TAG, "applySelectedVoice() setting voice: " + voice.getName());
+                    tts.setVoice(voice);
+                    return;
+                }
+            }
+        }
+
+        Log.w(TAG, "applySelectedVoice() voice not found: " + ttsVoice + ", falling back to default voice");
+        Voice defaultVoice = tts.getDefaultVoice();
+        if (defaultVoice != null) {
+            tts.setVoice(defaultVoice);
+        }
     }
 
     public void setTextInterface(TextInterface textInterface, Integer articleId, String artist,

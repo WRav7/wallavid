@@ -17,6 +17,7 @@
     <string name="ttsVolume">Volume</string>
     <string name="ttsLanguage">Choose Language</string>
     <string name="ttsVoice">Choose Voice</string>
+    <string name="ttsSystemDefaultVoice">System default</string>
     <string name="ttsAutoplayNextArticle">AutoPlay Next Article</string>
     <string name="ttsError">Text To Speech Error</string>
     <string name="ttsFastRewind">Fast Rewind</string>
